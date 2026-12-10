@@ -60,18 +60,31 @@ there is no dataset on which a Qlib integration could have genuine input
 parity with Runs A-E. Revisit once a real licensed data source is wired in
 (see "First dataset provider" under founder approvals above).
 
-## Deferred: experiment/run/artifact persistence
-`edgecore bench run` (CLI, Week 6) computes a `BenchmarkReport` straight
-from a fixture bundle and writes a text report to a file; it does not write
-`experiment` / `experiment_spec` / `run` / `artifact` / `metric` rows into
-the workspace SQLite database, even though those tables exist (migration
-0001) and `src/edgecore/paper` already requires a real `run.id` as a
-foreign key for a paper book's `champion_run_id`. Today that id must be
-inserted by hand (or by a test fixture) before `paper create-book` will
-work. Wiring the benchmark/training pipeline into the `run` lifecycle
-(queued -> validating -> training -> simulating -> reporting -> succeeded)
-is real, non-trivial scope on its own and is left for a later pass rather
-than bolted on here.
+## Resolved (Week 8): experiment/run/artifact/metric persistence
+`edgecore bench run` can now persist its results: pass `--persist-db
+--workspace-id --snapshot-id --title` and it writes one `experiment` /
+`experiment_spec`, one `run` per arm, `metric` rows (net Sharpe, one-way
+turnover, max drawdown, cost drag) for each arm's holdout window, one
+shared `artifact` row for the text report (attached to the
+`E_adaptive_hurdle` run, the primary-comparison arm), and one
+`comparison` + `comparison_member` tying every arm's run together. See
+`src/edgecore/reports/persistence.py::persist_benchmark_run`. This is
+what finally gives `paper create-book --champion-run-id` a real, freshly
+computed `run.id` to point at, instead of one inserted by hand.
+
+Two scope notes worth knowing, not open decisions:
+- `run.status`/`run_event` go straight to `succeeded` with a single event
+  (`computed_by_benchmark_runner`), not a real `queued -> validating ->
+  training -> simulating -> reporting` timeline -- `run_benchmark` computes
+  every arm synchronously in one CLI invocation, so there is no staged
+  history to recover; fabricating one would be dishonest, not more precise.
+- `run.attempt_no` is reused to distinguish each arm's run under one
+  shared `spec_id` (to satisfy the schema's `(spec_id, attempt_no)`
+  uniqueness), not to represent a retry of the same arm -- no arm here is
+  ever retried.
+- `dataset_snapshot` rows are still not written by `fixtures build` --
+  `--snapshot-id` must still name a snapshot inserted by hand (or a test
+  fixture). That remains deferred; see "First dataset provider" above.
 
 ## Release readiness vs. pilot readiness (Week 6)
 Week 6 ("pilot-ready release") closed the engineering gaps that made the

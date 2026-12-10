@@ -141,3 +141,81 @@ def test_paper_show_book_unknown_id_exits_nonzero(tmp_path: Path) -> None:
         app, ["paper", "show-book", "--path", str(db_path), "--book-id", "does-not-exist"]
     )
     assert result.exit_code != 0
+
+
+def test_bench_run_persists_when_db_flags_given(tmp_path: Path) -> None:
+    import sqlite3
+
+    out_dir = tmp_path / "fixtures"
+    runner.invoke(app, ["fixtures", "build", "--out", str(out_dir), "--n-instruments", "6"])
+
+    db_path = tmp_path / "workspace.sqlite3"
+    runner.invoke(app, ["db", "migrate", "--path", str(db_path)])
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO workspace (id, name, created_at) VALUES ('ws-1', 'ws', '2026-01-01T00:00:00Z')"
+    )
+    conn.execute(
+        """
+        INSERT INTO dataset_snapshot
+            (id, workspace_id, manifest_sha256, schema_version, source, license_ref,
+             allow_export, valid_from, valid_to, cutoff_policy, validation_status, created_at)
+        VALUES ('snap-1', 'ws-1', 'deadbeef', 'v1', 'synthetic', 'internal-synthetic', 1,
+                '2026-01-01', '2026-01-10', 'post_close_17:30_utc', 'passed',
+                '2026-01-01T00:00:00Z')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    report_path = tmp_path / "report.txt"
+    result = runner.invoke(
+        app,
+        [
+            "bench",
+            "run",
+            "--fixtures",
+            str(out_dir),
+            "--out",
+            str(report_path),
+            "--persist-db",
+            str(db_path),
+            "--workspace-id",
+            "ws-1",
+            "--snapshot-id",
+            "snap-1",
+            "--title",
+            "test benchmark run",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Persisted comparison" in result.output
+
+    conn = sqlite3.connect(db_path)
+    run_count = conn.execute("SELECT COUNT(*) FROM run").fetchone()[0]
+    assert run_count == 7  # five forecast/policy arms + no_trade_ref + index_bh
+    metric_count = conn.execute("SELECT COUNT(*) FROM metric").fetchone()[0]
+    assert metric_count == run_count * 4
+    artifact_count = conn.execute("SELECT COUNT(*) FROM artifact").fetchone()[0]
+    assert artifact_count == 1
+    conn.close()
+
+
+def test_bench_run_persist_db_requires_other_flags(tmp_path: Path) -> None:
+    out_dir = tmp_path / "fixtures"
+    runner.invoke(app, ["fixtures", "build", "--out", str(out_dir), "--n-instruments", "6"])
+
+    result = runner.invoke(
+        app,
+        [
+            "bench",
+            "run",
+            "--fixtures",
+            str(out_dir),
+            "--out",
+            str(tmp_path / "report.txt"),
+            "--persist-db",
+            str(tmp_path / "workspace.sqlite3"),
+        ],
+    )
+    assert result.exit_code != 0

@@ -15,6 +15,7 @@ from edgecore.db.connection import connect
 from edgecore.db.migrate import current_version, migrate
 from edgecore.paper.book import PaperLedgerError, cash_paise, create_book, get_book, positions
 from edgecore.reports.benchmark import DEFAULT_TOP_K, run_benchmark
+from edgecore.reports.persistence import persist_benchmark_run
 from edgecore.reports.render import render_text_report
 
 app = typer.Typer(
@@ -103,9 +104,23 @@ def bench_run(
     stressed_costs: bool = typer.Option(
         False, "--stressed-costs", help="Use the stressed cost profile for every arm."
     ),
+    persist_db: Path | None = typer.Option(
+        None,
+        "--persist-db",
+        help="Workspace database to persist this run's experiment/run/metric/"
+        "artifact/comparison rows into (requires --workspace-id, --snapshot-id, "
+        "--title). Omit to only write the text report, as before.",
+    ),
+    workspace_id: str | None = typer.Option(None, "--workspace-id"),
+    snapshot_id: str | None = typer.Option(
+        None, "--snapshot-id", help="id of an existing `dataset_snapshot` row."
+    ),
+    title: str | None = typer.Option(None, "--title", help="Title for the `experiment` row."),
 ) -> None:
     """Run the full A-E comparable-arm benchmark against a fixture bundle and
     write the headless text report (blueprint §06 Week 4)."""
+    import datetime
+
     import polars as pl
 
     bars = pl.read_parquet(fixtures_dir / "bars.parquet")
@@ -126,6 +141,61 @@ def bench_run(
     out.write_text(text)
     typer.echo(text)
     typer.echo(f"\nWrote report to {out}")
+
+    if persist_db is not None:
+        if workspace_id is None or snapshot_id is None or title is None:
+            typer.echo(
+                "error: --persist-db requires --workspace-id, --snapshot-id and --title",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        conn = connect(persist_db)
+        result = persist_benchmark_run(
+            conn,
+            workspace_id=workspace_id,
+            title=title,
+            snapshot_id=snapshot_id,
+            config={
+                "starting_cash_paise": starting_cash_paise,
+                "top_k": top_k,
+                "train_frac": train_frac,
+                "tune_frac": tune_frac,
+                "stressed_costs": stressed_costs,
+            },
+            report=report,
+            report_path=out,
+            code_revision=_git_revision(),
+            environment_sha256=_environment_sha256(),
+            now=datetime.datetime.now(datetime.UTC).isoformat(),
+        )
+        conn.close()
+        typer.echo(f"\nPersisted comparison {result['comparison_id']} to {persist_db}")
+        for arm_name, run_id in result.items():
+            if arm_name != "comparison_id":
+                typer.echo(f"  run {run_id}: {arm_name}")
+
+
+def _git_revision() -> str:
+    """Best-effort `run.code_revision` -- a research tool's provenance tag,
+    not a strict reproducibility guarantee; falls back to "unknown" outside
+    a git checkout."""
+    import subprocess
+
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return "unknown"
+
+
+def _environment_sha256() -> str:
+    """Best-effort `run.environment_sha256` -- hashes the lockfile that
+    pins every dependency's exact version, if present."""
+    from edgecore.data.manifest import sha256_file
+
+    lockfile = Path(__file__).resolve().parents[3] / "uv.lock"
+    return sha256_file(lockfile) if lockfile.exists() else "unknown"
 
 
 @paper_app.command("create-book")

@@ -22,21 +22,35 @@ open founder decisions that gate later milestones.
 Weeks 1-6 complete this closes out the blueprint's original v0.1
 implementation plan (contracts and fixtures; simulator and baselines; ML
 and decision policy; benchmark and reporting; research UI and paper
-ledger; pilot-ready CLI release). Week 7, beyond the original plan, adds
-the champion-policy run loop (`edgecore.paper.run_loop`) that was
-flagged as missing at the end of Week 6: `propose_decision` calls a
-frozen policy at a weekly decision cutoff using the paper book's live
-cash/positions (reusing `simulate.engine`'s exact `DecisionContext` and
-target-share sizing) and commits the resulting orders; `settle_decision`
-resolves every proposed order against execution-session open prices --
-filling the affordable/available quantity even when it's less than
-requested (mirroring `run_backtest`'s behaviour exactly, so a paper
-book's performance stays comparable to the backtest that selected this
-policy as champion), or marking an order `unfilled` with a reason code
-(`missing_open`, `cash_capped`, `insufficient_shares`) when nothing can
-execute at all -- then reconciles the session. Nothing yet schedules
-this loop automatically (a cron job, say); these are the two functions
-such a scheduler would call once per decision cycle. See DECISIONS.md.
+ledger; pilot-ready CLI release). Weeks 7-8, beyond the original plan,
+add the champion-policy run loop and benchmark-run persistence that
+Week 6 flagged as missing.
+
+Week 8 wires `edgecore bench run` into the `run` lifecycle it previously
+only read from: pass `--persist-db --workspace-id --snapshot-id --title`
+and it writes one `experiment`/`experiment_spec`, one `run` per arm,
+`metric` rows for each arm's holdout-window numbers, one shared text-report
+`artifact`, and one `comparison` tying every arm together --
+`src/edgecore/reports/persistence.py`. This is what gives `paper
+create-book --champion-run-id` a real, freshly computed run id to point
+at, instead of one inserted by hand. See DECISIONS.md for the two
+scope notes (no fabricated stage-by-stage `run_event` history; `attempt_no`
+distinguishes arms under one spec rather than tracking retries).
+
+Week 7 adds the champion-policy run loop (`edgecore.paper.run_loop`):
+`propose_decision` calls a frozen policy at a weekly decision cutoff
+using the paper book's live cash/positions (reusing `simulate.engine`'s
+exact `DecisionContext` and target-share sizing) and commits the
+resulting orders; `settle_decision` resolves every proposed order
+against execution-session open prices -- filling the affordable/available
+quantity even when it's less than requested (mirroring `run_backtest`'s
+behaviour exactly, so a paper book's performance stays comparable to the
+backtest that selected this policy as champion), or marking an order
+`unfilled` with a reason code (`missing_open`, `cash_capped`,
+`insufficient_shares`) when nothing can execute at all -- then reconciles
+the session. Nothing yet schedules this loop automatically (a cron job,
+say); these are the two functions such a scheduler would call once per
+decision cycle.
 
 Week 6 wired the whole pipeline into the CLI end to end: `edgecore
 fixtures build` -> `edgecore db migrate` -> `edgecore bench run` (runs
@@ -56,8 +70,7 @@ forward observation of a frozen champion policy -- any order left
 `proposed` with no fill (and no explicit `unfilled`/`blocked`
 resolution) blocks reconciliation rather than reconciling with a silent
 gap in the ledger -- and a read-only research API (`edgecore.api`,
-FastAPI) exposing paper books and sessions. `bench run` still does not
-persist into the `run`/`artifact`/`metric` tables -- see DECISIONS.md.
+FastAPI) exposing paper books and sessions.
 Run F (a stronger Qlib model) remains explicitly out of scope. Nothing
 here executes real trades or talks to a broker; there is no such
 capability in scope for v0.1.
@@ -69,16 +82,22 @@ capability in scope for v0.1.
 uv run edgecore fixtures build --out fixtures/generated
 uv run edgecore fixtures validate --dir fixtures/generated
 
-# 2. Create and migrate a workspace database.
+# 2. Create and migrate a workspace database, with a workspace and dataset
+#    snapshot row (fixtures build doesn't persist these yet -- DECISIONS.md).
 uv run edgecore db migrate --path workspace.sqlite3
+# ... insert into workspace / dataset_snapshot by hand, or via a script ...
 
-# 3. Run the full A-E comparable-arm benchmark and write the text report.
-uv run edgecore bench run --fixtures fixtures/generated --out report.txt
+# 3. Run the full A-E comparable-arm benchmark, write the text report, and
+#    persist it (experiment/run/metric/artifact/comparison rows).
+uv run edgecore bench run --fixtures fixtures/generated --out report.txt \
+    --persist-db workspace.sqlite3 --workspace-id ws-1 --snapshot-id snap-1 \
+    --title "benchmark run"
+# (prints each arm's run id -- use E_adaptive_hurdle's as --champion-run-id below)
 
-# 4. (Needs a real `run` row inserted first -- see DECISIONS.md "Deferred:
-#    experiment/run/artifact persistence".) Open and inspect a paper book.
+# 4. Open and inspect a paper book observing the champion run.
 uv run edgecore paper create-book --path workspace.sqlite3 \
-    --workspace-id ws-1 --champion-run-id run-1 --starting-cash-paise 10000000
+    --workspace-id ws-1 --champion-run-id <E_adaptive_hurdle run id> \
+    --starting-cash-paise 10000000
 uv run edgecore paper show-book --path workspace.sqlite3 --book-id <id from above>
 ```
 
