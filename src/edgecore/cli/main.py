@@ -11,12 +11,17 @@ import typer
 
 from edgecore.data.fixtures import generate_synthetic_bundle, write_bundle
 from edgecore.data.manifest import build_manifest
+from edgecore.data.time_contract import POST_CLOSE_CUTOFF_TIME
 from edgecore.db.connection import connect
 from edgecore.db.migrate import current_version, migrate
 from edgecore.paper.book import PaperLedgerError, cash_paise, create_book, get_book, positions
+from edgecore.paper.policy_factory import POLICY_NAMES, build_named_policy
+from edgecore.paper.run_loop import propose_decision, settle_decision
+from edgecore.paper.session import list_orders
 from edgecore.reports.benchmark import DEFAULT_TOP_K, run_benchmark
 from edgecore.reports.persistence import persist_benchmark_run
 from edgecore.reports.render import render_text_report
+from edgecore.simulate.engine import build_price_lookup
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -239,6 +244,111 @@ def paper_show_book(
     typer.echo(f"book {book.id} ({book.status}), champion run {book.champion_run_id}")
     typer.echo(f"cash: {cash_paise(conn, book_id)} paise")
     typer.echo(f"positions: {positions(conn, book_id)}")
+    conn.close()
+
+
+@paper_app.command("propose-decision")
+def paper_propose_decision(
+    path: Path = typer.Option(..., "--path", help="SQLite workspace database file."),
+    book_id: str = typer.Option(..., "--book-id"),
+    fixtures_dir: Path = typer.Option(
+        ..., "--fixtures", help="Directory containing bars.parquet."
+    ),
+    decision_session: str = typer.Option(
+        ..., "--decision-session", help="ISO date (YYYY-MM-DD) of the weekly decision cutoff."
+    ),
+    policy: str = typer.Option(
+        ..., "--policy", help=f"One of: {', '.join(POLICY_NAMES)}."
+    ),
+    decision_snapshot_id: str = typer.Option(
+        ..., "--decision-snapshot-id", help="id of the dataset_snapshot known at this cutoff."
+    ),
+    manifest_sha256: str = typer.Option(..., "--manifest-sha256"),
+    top_k: int = typer.Option(DEFAULT_TOP_K, "--top-k"),
+) -> None:
+    """Call the frozen champion policy at one weekly decision cutoff and
+    commit the resulting orders to a new paper session (Week 10)."""
+    import datetime
+
+    import polars as pl
+
+    bars = pl.read_parquet(fixtures_dir / "bars.parquet")
+    sessions = sorted(bars["session"].unique().to_list())
+    universe = sorted(bars["instrument_id"].unique().to_list())
+    price_lookup = build_price_lookup(bars)
+
+    decision_date = datetime.date.fromisoformat(decision_session)
+    if decision_date not in sessions or sessions.index(decision_date) + 1 >= len(sessions):
+        typer.echo(
+            f"error: {decision_session} is not a session with a following "
+            "execution session in this fixture bundle",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    execution_session = sessions[sessions.index(decision_date) + 1]
+    cutoff_at = datetime.datetime.combine(decision_date, POST_CLOSE_CUTOFF_TIME)
+
+    policy_fn = build_named_policy(
+        policy, bars=bars, sessions=sessions, universe=universe, top_k=top_k
+    )
+
+    conn = connect(path)
+    session_id = propose_decision(
+        conn,
+        book_id=book_id,
+        policy_fn=policy_fn,
+        price_lookup=price_lookup,
+        universe=universe,
+        decision_session=decision_date,
+        cutoff_at=cutoff_at,
+        execution_session=execution_session,
+        decision_snapshot_id=decision_snapshot_id,
+        manifest_sha256=manifest_sha256,
+    )
+    typer.echo(f"Proposed session {session_id} (execution session {execution_session})")
+    for order in list_orders(conn, session_id):
+        typer.echo(f"  {order.side} {order.quantity} {order.instrument_id}")
+    conn.close()
+
+
+@paper_app.command("settle-decision")
+def paper_settle_decision(
+    path: Path = typer.Option(..., "--path", help="SQLite workspace database file."),
+    book_id: str = typer.Option(..., "--book-id"),
+    session_id: str = typer.Option(..., "--session-id"),
+    fixtures_dir: Path = typer.Option(
+        ..., "--fixtures", help="Directory containing bars.parquet."
+    ),
+    execution_session: str = typer.Option(
+        ..., "--execution-session", help="ISO date (YYYY-MM-DD) of the execution-session open."
+    ),
+    settlement_snapshot_id: str = typer.Option(
+        ..., "--settlement-snapshot-id", help="id of the dataset_snapshot known at settlement."
+    ),
+) -> None:
+    """Resolve every proposed order in a session against execution-session
+    open prices, then reconcile the session (Week 10)."""
+    import datetime
+
+    import polars as pl
+
+    bars = pl.read_parquet(fixtures_dir / "bars.parquet")
+    price_lookup = build_price_lookup(bars)
+    execution_date = datetime.date.fromisoformat(execution_session)
+
+    conn = connect(path)
+    outcome = settle_decision(
+        conn,
+        book_id=book_id,
+        session_id=session_id,
+        execution_session=execution_date,
+        price_lookup=price_lookup,
+        settlement_snapshot_id=settlement_snapshot_id,
+        occurred_at=datetime.datetime.now(datetime.UTC).isoformat(),
+    )
+    typer.echo(f"Session {session_id}: {outcome}")
+    for order in list_orders(conn, session_id):
+        typer.echo(f"  {order.side} {order.quantity} {order.instrument_id}: {order.status}")
     conn.close()
 
 

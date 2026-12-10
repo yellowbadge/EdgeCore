@@ -86,6 +86,17 @@ Two scope notes worth knowing, not open decisions:
   `--snapshot-id` must still name a snapshot inserted by hand (or a test
   fixture). That remains deferred; see "First dataset provider" above.
 
+## Resolved (Week 10): CLI wiring for the champion-policy run loop
+`edgecore paper propose-decision` / `edgecore paper settle-decision` now
+expose the Week 7 run loop (`edgecore.paper.run_loop`) from the CLI, the
+one piece still only callable from Python after Week 7. `--policy` names
+one of the benchmark runner's own arm names (`A_momentum` ..
+`E_adaptive_hurdle`, see `src/edgecore/paper/policy_factory.py`), so a
+champion role recorded by `bench run --persist-db`'s `comparison_member`
+can be re-created here by copying that same string, rather than hand-
+wiring a `PolicyFn` in Python. The full pipeline -- benchmark, persist,
+paper book, propose, settle -- is now drivable end to end from the CLI.
+
 ## Release readiness vs. pilot readiness (Week 6)
 Week 6 ("pilot-ready release") closed the engineering gaps that made the
 system usable end-to-end from the CLI alone (`fixtures build` -> `db

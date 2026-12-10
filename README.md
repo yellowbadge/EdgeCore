@@ -22,9 +22,32 @@ open founder decisions that gate later milestones.
 Weeks 1-6 complete this closes out the blueprint's original v0.1
 implementation plan (contracts and fixtures; simulator and baselines; ML
 and decision policy; benchmark and reporting; research UI and paper
-ledger; pilot-ready CLI release). Weeks 7-8, beyond the original plan,
-add the champion-policy run loop and benchmark-run persistence that
-Week 6 flagged as missing.
+ledger; pilot-ready CLI release). Weeks 7-10, beyond the original plan,
+add the champion-policy run loop, benchmark-run persistence,
+property-based invariant tests, and CLI wiring for the run loop that
+Week 6/7 flagged as missing.
+
+Week 10 exposes the Week 7 run loop through the CLI: `edgecore paper
+propose-decision --policy {A_momentum,B_topk_lgbm,C_fixed_rebalance,
+D_fixed_hurdle,E_adaptive_hurdle}` builds the named policy (mirroring
+the benchmark runner's own arm names, so a champion role from a
+`bench run --persist-db` comparison can be re-created here by the same
+name) and commits one paper session's orders; `edgecore paper
+settle-decision` resolves them against execution-session prices and
+reconciles the session. See `src/edgecore/paper/policy_factory.py` for
+the name -> `PolicyFn` dispatch. The full pipeline -- benchmark, persist,
+paper book, run loop -- is now drivable entirely from the CLI; see
+**Quickstart**.
+
+Week 9 fills in `tests/property` (scaffolded with `hypothesis` since
+Week 1, but empty until now): `test_ledger_invariants.py` checks that
+the backtest ledger's cash never goes negative and positions never go
+short under a wide random space of prices and policy weights, including
+adversarial weights outside `[0, 1]`; `test_point_in_time.py` checks
+that a policy's `DecisionContext.price_lookup` never contains a bar
+whose `known_at` lands after that decision's cutoff, across a wide
+random space of late-arriving-data delay patterns. Both check invariants
+the engine is supposed to hold unconditionally, not specific scenarios.
 
 Week 8 wires `edgecore bench run` into the `run` lifecycle it previously
 only read from: pass `--persist-db --workspace-id --snapshot-id --title`
@@ -94,11 +117,22 @@ uv run edgecore bench run --fixtures fixtures/generated --out report.txt \
     --title "benchmark run"
 # (prints each arm's run id -- use E_adaptive_hurdle's as --champion-run-id below)
 
-# 4. Open and inspect a paper book observing the champion run.
+# 4. Open a paper book observing the champion run.
 uv run edgecore paper create-book --path workspace.sqlite3 \
     --workspace-id ws-1 --champion-run-id <E_adaptive_hurdle run id> \
     --starting-cash-paise 10000000
-uv run edgecore paper show-book --path workspace.sqlite3 --book-id <id from above>
+
+# 5. Drive one decision cycle: propose at a weekly decision cutoff, then
+#    settle against the next session's open prices.
+uv run edgecore paper propose-decision --path workspace.sqlite3 \
+    --book-id <id from step 4> --fixtures fixtures/generated \
+    --decision-session 2024-01-05 --policy E_adaptive_hurdle \
+    --decision-snapshot-id snap-1 --manifest-sha256 <manifest_sha256 from step 1>
+uv run edgecore paper settle-decision --path workspace.sqlite3 \
+    --book-id <id from step 4> --session-id <id from propose-decision> \
+    --fixtures fixtures/generated --execution-session 2024-01-08 \
+    --settlement-snapshot-id snap-1
+uv run edgecore paper show-book --path workspace.sqlite3 --book-id <id from step 4>
 ```
 
 ## Development

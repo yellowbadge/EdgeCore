@@ -219,3 +219,125 @@ def test_bench_run_persist_db_requires_other_flags(tmp_path: Path) -> None:
         ],
     )
     assert result.exit_code != 0
+
+
+def test_paper_run_loop_golden_path(tmp_path: Path) -> None:
+    """fixtures build -> db migrate -> bench run --persist-db -> paper
+    create-book -> paper propose-decision -> paper settle-decision ->
+    paper show-book, entirely through the CLI (Week 10)."""
+    import sqlite3
+
+    out_dir = tmp_path / "fixtures"
+    runner.invoke(app, ["fixtures", "build", "--out", str(out_dir), "--n-instruments", "6"])
+
+    db_path = tmp_path / "workspace.sqlite3"
+    runner.invoke(app, ["db", "migrate", "--path", str(db_path)])
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO workspace (id, name, created_at) VALUES ('ws-1', 'ws', '2026-01-01T00:00:00Z')"
+    )
+    conn.execute(
+        """
+        INSERT INTO dataset_snapshot
+            (id, workspace_id, manifest_sha256, schema_version, source, license_ref,
+             allow_export, valid_from, valid_to, cutoff_policy, validation_status, created_at)
+        VALUES ('snap-1', 'ws-1', 'deadbeef', 'v1', 'synthetic', 'internal-synthetic', 1,
+                '2024-01-01', '2025-12-31', 'post_close_17:30_utc', 'passed',
+                '2026-01-01T00:00:00Z')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    bench = runner.invoke(
+        app,
+        [
+            "bench",
+            "run",
+            "--fixtures",
+            str(out_dir),
+            "--out",
+            str(tmp_path / "report.txt"),
+            "--persist-db",
+            str(db_path),
+            "--workspace-id",
+            "ws-1",
+            "--snapshot-id",
+            "snap-1",
+            "--title",
+            "golden path run",
+        ],
+    )
+    assert bench.exit_code == 0, bench.output
+    champion_run_id = next(
+        line.split()[1].rstrip(":")
+        for line in bench.output.splitlines()
+        if line.strip().startswith("run ") and "A_momentum" in line
+    )
+
+    create = runner.invoke(
+        app,
+        [
+            "paper",
+            "create-book",
+            "--path",
+            str(db_path),
+            "--workspace-id",
+            "ws-1",
+            "--champion-run-id",
+            champion_run_id,
+            "--starting-cash-paise",
+            "100000000",
+        ],
+    )
+    assert create.exit_code == 0, create.output
+    book_id = create.output.strip().rsplit(" ", 1)[-1]
+
+    propose = runner.invoke(
+        app,
+        [
+            "paper",
+            "propose-decision",
+            "--path",
+            str(db_path),
+            "--book-id",
+            book_id,
+            "--fixtures",
+            str(out_dir),
+            "--decision-session",
+            "2024-01-05",
+            "--policy",
+            "A_momentum",
+            "--decision-snapshot-id",
+            "snap-1",
+            "--manifest-sha256",
+            "deadbeef",
+        ],
+    )
+    assert propose.exit_code == 0, propose.output
+    session_id = propose.output.splitlines()[0].split()[2]
+
+    settle = runner.invoke(
+        app,
+        [
+            "paper",
+            "settle-decision",
+            "--path",
+            str(db_path),
+            "--book-id",
+            book_id,
+            "--session-id",
+            session_id,
+            "--fixtures",
+            str(out_dir),
+            "--execution-session",
+            "2024-01-08",
+            "--settlement-snapshot-id",
+            "snap-1",
+        ],
+    )
+    assert settle.exit_code == 0, settle.output
+    assert "reconciled" in settle.output or "blocked" in settle.output
+
+    show = runner.invoke(app, ["paper", "show-book", "--path", str(db_path), "--book-id", book_id])
+    assert show.exit_code == 0, show.output
