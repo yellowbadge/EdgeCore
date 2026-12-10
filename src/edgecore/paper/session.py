@@ -156,6 +156,24 @@ def start_awaiting_execution(conn: sqlite3.Connection, session_id: str) -> None:
     _transition(conn, session_id, to="awaiting_execution_data")
 
 
+def resolve_order(
+    conn: sqlite3.Connection, order_id: str, *, status: str, reason_code: str
+) -> None:
+    """Explicitly resolve a `proposed` order with no fill -- `unfilled` (no
+    reliable execution data, or nothing affordable) or `blocked` (something
+    about the order itself is invalid). This is what keeps an order out of
+    `reconcile_session`'s "unresolved `proposed` order" gap check without a
+    fill ever being recorded against it."""
+    if status not in ("unfilled", "blocked"):
+        raise PaperLedgerError(
+            f"resolve_order status must be 'unfilled' or 'blocked', got {status!r}"
+        )
+    conn.execute(
+        "UPDATE paper_order SET status = ?, reason_code = ? WHERE id = ?",
+        (status, reason_code, order_id),
+    )
+
+
 def record_fill(
     conn: sqlite3.Connection,
     *,

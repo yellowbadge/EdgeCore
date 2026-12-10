@@ -19,16 +19,32 @@ open founder decisions that gate later milestones.
 
 ## Status
 
-Week 6 of 6 complete ("Pilot-ready release"). Weeks 1-5 (contracts and
-fixtures; simulator and baselines; ML and decision policy; benchmark and
-reporting; research UI and paper ledger) are also complete -- this closes
-out the v0.1 implementation plan. Week 6 wired the whole pipeline into
-the CLI end to end: `edgecore fixtures build` -> `edgecore db migrate` ->
-`edgecore bench run` (runs the full A-E comparable-arm benchmark against
-a fixture bundle and writes the headless text report) -> `edgecore paper
-create-book` / `show-book` (opens and inspects a paper-trading ledger).
-See **Quickstart** below. "Pilot-ready" here means *engineering*-ready,
-not pilot-*approved*: every item under "Before pilot" in `DECISIONS.md`
+Weeks 1-6 complete this closes out the blueprint's original v0.1
+implementation plan (contracts and fixtures; simulator and baselines; ML
+and decision policy; benchmark and reporting; research UI and paper
+ledger; pilot-ready CLI release). Week 7, beyond the original plan, adds
+the champion-policy run loop (`edgecore.paper.run_loop`) that was
+flagged as missing at the end of Week 6: `propose_decision` calls a
+frozen policy at a weekly decision cutoff using the paper book's live
+cash/positions (reusing `simulate.engine`'s exact `DecisionContext` and
+target-share sizing) and commits the resulting orders; `settle_decision`
+resolves every proposed order against execution-session open prices --
+filling the affordable/available quantity even when it's less than
+requested (mirroring `run_backtest`'s behaviour exactly, so a paper
+book's performance stays comparable to the backtest that selected this
+policy as champion), or marking an order `unfilled` with a reason code
+(`missing_open`, `cash_capped`, `insufficient_shares`) when nothing can
+execute at all -- then reconciles the session. Nothing yet schedules
+this loop automatically (a cron job, say); these are the two functions
+such a scheduler would call once per decision cycle. See DECISIONS.md.
+
+Week 6 wired the whole pipeline into the CLI end to end: `edgecore
+fixtures build` -> `edgecore db migrate` -> `edgecore bench run` (runs
+the full A-E comparable-arm benchmark against a fixture bundle and
+writes the headless text report) -> `edgecore paper create-book` /
+`show-book` (opens and inspects a paper-trading ledger). See
+**Quickstart** below. "Pilot-ready" here means *engineering*-ready, not
+pilot-*approved*: every item under "Before pilot" in `DECISIONS.md`
 (license, data source, metric guardrails, test cutoffs, reference
 hardware) is still an open founder decision, not resolved by this release.
 
@@ -40,8 +56,7 @@ forward observation of a frozen champion policy -- any order left
 `proposed` with no fill (and no explicit `unfilled`/`blocked`
 resolution) blocks reconciliation rather than reconciling with a silent
 gap in the ledger -- and a read-only research API (`edgecore.api`,
-FastAPI) exposing paper books and sessions. No champion-policy run loop
-drives the paper ledger automatically yet, and `bench run` does not
+FastAPI) exposing paper books and sessions. `bench run` still does not
 persist into the `run`/`artifact`/`metric` tables -- see DECISIONS.md.
 Run F (a stronger Qlib model) remains explicitly out of scope. Nothing
 here executes real trades or talks to a broker; there is no such

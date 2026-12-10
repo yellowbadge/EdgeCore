@@ -43,6 +43,14 @@ silently assumed — see `src/edgecore/policy/constants.py` and
   blueprint's benchmark contract): block length 5 sessions (matches the
   forecast horizon), 10,000 resamples — chosen in development (2026-12-10),
   see `src/edgecore/reports/bootstrap.py`.
+- Paper-trading settlement, partial-fill policy: a proposed order that is
+  only partially affordable/available at settlement is filled for whatever
+  quantity is affordable/available, mirroring `run_backtest`'s behaviour
+  exactly rather than treating any shortfall as `blocked` for review —
+  chosen in development (2026-12-10), see
+  `src/edgecore/paper/run_loop.py::_resolve_order_outcome`. Rationale: a
+  paper book exists to observe the champion policy under the *same*
+  execution rules as the backtest that selected it, not a stricter one.
 
 ## Deferred: benchmark Run F
 Blueprint Run F ("a stronger Qlib model, e.g. HIST, if it can be adapted to

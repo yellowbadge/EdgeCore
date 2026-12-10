@@ -19,6 +19,7 @@ from edgecore.paper.session import (
     open_session,
     reconcile_session,
     record_fill,
+    resolve_order,
     start_awaiting_execution,
 )
 
@@ -287,3 +288,36 @@ def test_reconcile_session_with_explicitly_unfilled_order_reconciles(
     )
 
     assert outcome == "reconciled"
+
+
+def test_resolve_order_marks_unfilled_with_reason(book: tuple[sqlite3.Connection, str]) -> None:
+    conn, book_id = book
+    session_id = _open(conn, book_id)
+    (order_id,) = commit_decision(
+        conn,
+        session_id,
+        [OrderIntent(instrument_id="INST1", side="buy", quantity=10)],
+        committed_at="2026-02-02T11:30:00Z",
+    )
+    start_awaiting_execution(conn, session_id)
+
+    resolve_order(conn, order_id, status="unfilled", reason_code="missing_open")
+
+    order = list_orders(conn, session_id)[0]
+    assert order.status == "unfilled"
+    assert order.reason_code == "missing_open"
+
+
+def test_resolve_order_rejects_invalid_status(book: tuple[sqlite3.Connection, str]) -> None:
+    conn, book_id = book
+    session_id = _open(conn, book_id)
+    (order_id,) = commit_decision(
+        conn,
+        session_id,
+        [OrderIntent(instrument_id="INST1", side="buy", quantity=10)],
+        committed_at="2026-02-02T11:30:00Z",
+    )
+    start_awaiting_execution(conn, session_id)
+
+    with pytest.raises(PaperLedgerError):
+        resolve_order(conn, order_id, status="filled", reason_code="not_allowed_here")
