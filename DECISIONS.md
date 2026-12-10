@@ -82,9 +82,35 @@ Two scope notes worth knowing, not open decisions:
   shared `spec_id` (to satisfy the schema's `(spec_id, attempt_no)`
   uniqueness), not to represent a retry of the same arm -- no arm here is
   ever retried.
-- `dataset_snapshot` rows are still not written by `fixtures build` --
-  `--snapshot-id` must still name a snapshot inserted by hand (or a test
-  fixture). That remains deferred; see "First dataset provider" above.
+## Resolved (Week 11): dataset_snapshot/dataset_asset/validation_issue persistence
+`edgecore fixtures build --persist-db --workspace-id` now writes the
+`dataset_snapshot` (status `pending`) and one `dataset_asset` row per
+manifest asset; `edgecore fixtures validate --persist-db --snapshot-id`
+then runs the existing no-future-data check and records the outcome --
+`passed`, or `failed` with one `validation_issue` row per violating
+(instrument, session) pair. See
+`src/edgecore/data/snapshot_persistence.py`.
+
+Decision made in development (2026-12-11), confirming the founder's
+guidance from the Learn-by-Doing request: one `validation_issue` row per
+violation, not one aggregate row with a count/sample -- a downstream
+consumer (a future run that wants to exclude just the bad instrument/
+session pairs rather than discard the whole snapshot) needs the
+per-violation detail, which an aggregate row can't support.
+
+One scope note worth knowing, not an open decision: `validation_issue
+.instrument_id` is a real foreign key to `instrument(id)`, but nothing
+in this codebase populates the `instrument` table yet for synthetic
+fixtures (`PRAGMA foreign_keys = ON` on every connection, confirmed by
+reading `src/edgecore/db/connection.py`). Writing the synthetic
+instrument id there would violate the FK the first time a validation
+actually failed. The violating instrument id goes in `detail_json`
+instead; `instrument_id` is left `NULL` until a real instrument-table
+provider exists (see "First dataset provider" above).
+
+This closes the last piece of the **Quickstart** pipeline that required
+inserting a row by hand -- a `workspace` row still does, since nothing
+in this codebase creates workspaces.
 
 ## Resolved (Week 10): CLI wiring for the champion-policy run loop
 `edgecore paper propose-decision` / `edgecore paper settle-decision` now

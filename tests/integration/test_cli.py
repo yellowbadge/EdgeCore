@@ -26,6 +26,64 @@ def test_fixtures_build_and_validate(tmp_path: Path) -> None:
     assert "OK" in result.output
 
 
+def test_fixtures_build_and_validate_persist_snapshot(tmp_path: Path) -> None:
+    import sqlite3
+
+    out_dir = tmp_path / "fixtures"
+    db_path = tmp_path / "workspace.sqlite3"
+
+    migrate_result = runner.invoke(app, ["db", "migrate", "--path", str(db_path)])
+    assert migrate_result.exit_code == 0, migrate_result.output
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO workspace (id, name, created_at) VALUES ('ws-1', 'ws', '2026-01-01T00:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+
+    build = runner.invoke(
+        app,
+        [
+            "fixtures",
+            "build",
+            "--out",
+            str(out_dir),
+            "--n-instruments",
+            "6",
+            "--persist-db",
+            str(db_path),
+            "--workspace-id",
+            "ws-1",
+        ],
+    )
+    assert build.exit_code == 0, build.output
+    assert "Persisted dataset_snapshot" in build.output
+    snapshot_id = build.output.split("Persisted dataset_snapshot ")[1].split(" ")[0]
+
+    validate = runner.invoke(
+        app,
+        [
+            "fixtures",
+            "validate",
+            "--dir",
+            str(out_dir),
+            "--persist-db",
+            str(db_path),
+            "--snapshot-id",
+            snapshot_id,
+        ],
+    )
+    assert validate.exit_code == 0, validate.output
+    assert "validation_status=passed" in validate.output
+
+    conn = sqlite3.connect(db_path)
+    status = conn.execute(
+        "SELECT validation_status FROM dataset_snapshot WHERE id = ?", (snapshot_id,)
+    ).fetchone()
+    conn.close()
+    assert status == ("passed",)
+
+
 def test_db_migrate_is_idempotent(tmp_path: Path) -> None:
     db_path = tmp_path / "workspace.sqlite3"
     first = runner.invoke(app, ["db", "migrate", "--path", str(db_path)])

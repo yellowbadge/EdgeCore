@@ -27,6 +27,19 @@ add the champion-policy run loop, benchmark-run persistence,
 property-based invariant tests, and CLI wiring for the run loop that
 Week 6/7 flagged as missing.
 
+Week 11 wires `edgecore fixtures build`/`fixtures validate` into the
+`dataset_snapshot`/`dataset_asset`/`validation_issue` tables they'd
+previously left untouched: `fixtures build --persist-db --workspace-id`
+writes the `dataset_snapshot` (status `pending`) and its `dataset_asset`
+rows from the manifest just written to disk; `fixtures validate
+--persist-db --snapshot-id` then runs the existing no-future-data check
+and records the outcome -- `passed`, or `failed` with one `validation_issue`
+row per violating (instrument, session) pair (the violating instrument id
+goes in `detail_json` rather than the FK column, since nothing in this
+codebase populates the `instrument` table for synthetic fixtures yet).
+This closes the last piece of **Quickstart** that required inserting a
+`dataset_snapshot` row by hand; a `workspace` row still does (see below).
+
 Week 10 exposes the Week 7 run loop through the CLI: `edgecore paper
 propose-decision --policy {A_momentum,B_topk_lgbm,C_fixed_rebalance,
 D_fixed_hurdle,E_adaptive_hurdle}` builds the named policy (mirroring
@@ -105,16 +118,24 @@ capability in scope for v0.1.
 uv run edgecore fixtures build --out fixtures/generated
 uv run edgecore fixtures validate --dir fixtures/generated
 
-# 2. Create and migrate a workspace database, with a workspace and dataset
-#    snapshot row (fixtures build doesn't persist these yet -- DECISIONS.md).
+# 2. Create and migrate a workspace database, with a workspace row
+#    (fixtures build doesn't create the workspace itself -- only the
+#    dataset_snapshot/dataset_asset rows below).
 uv run edgecore db migrate --path workspace.sqlite3
-# ... insert into workspace / dataset_snapshot by hand, or via a script ...
+# ... insert into workspace by hand, or via a script ...
+
+# 2b. Persist this fixture bundle's dataset_snapshot, then validate it
+#     (both write into workspace.sqlite3; use the printed snapshot id below).
+uv run edgecore fixtures build --out fixtures/generated \
+    --persist-db workspace.sqlite3 --workspace-id ws-1
+uv run edgecore fixtures validate --dir fixtures/generated \
+    --persist-db workspace.sqlite3 --snapshot-id <snapshot id from above>
 
 # 3. Run the full A-E comparable-arm benchmark, write the text report, and
 #    persist it (experiment/run/metric/artifact/comparison rows).
 uv run edgecore bench run --fixtures fixtures/generated --out report.txt \
-    --persist-db workspace.sqlite3 --workspace-id ws-1 --snapshot-id snap-1 \
-    --title "benchmark run"
+    --persist-db workspace.sqlite3 --workspace-id ws-1 \
+    --snapshot-id <snapshot id from step 2b> --title "benchmark run"
 # (prints each arm's run id -- use E_adaptive_hurdle's as --champion-run-id below)
 
 # 4. Open a paper book observing the champion run.
@@ -127,11 +148,12 @@ uv run edgecore paper create-book --path workspace.sqlite3 \
 uv run edgecore paper propose-decision --path workspace.sqlite3 \
     --book-id <id from step 4> --fixtures fixtures/generated \
     --decision-session 2024-01-05 --policy E_adaptive_hurdle \
-    --decision-snapshot-id snap-1 --manifest-sha256 <manifest_sha256 from step 1>
+    --decision-snapshot-id <snapshot id from step 2b> \
+    --manifest-sha256 <manifest_sha256 from step 1>
 uv run edgecore paper settle-decision --path workspace.sqlite3 \
     --book-id <id from step 4> --session-id <id from propose-decision> \
     --fixtures fixtures/generated --execution-session 2024-01-08 \
-    --settlement-snapshot-id snap-1
+    --settlement-snapshot-id <snapshot id from step 2b>
 uv run edgecore paper show-book --path workspace.sqlite3 --book-id <id from step 4>
 ```
 

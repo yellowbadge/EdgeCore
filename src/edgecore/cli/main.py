@@ -11,6 +11,7 @@ import typer
 
 from edgecore.data.fixtures import generate_synthetic_bundle, write_bundle
 from edgecore.data.manifest import build_manifest
+from edgecore.data.snapshot_persistence import persist_dataset_snapshot, record_validation_result
 from edgecore.data.time_contract import POST_CLOSE_CUTOFF_TIME
 from edgecore.db.connection import connect
 from edgecore.db.migrate import current_version, migrate
@@ -56,8 +57,18 @@ def fixtures_build(
     out: Path = typer.Option(..., "--out", help="Directory to write bars/actions parquet into."),
     seed: int = typer.Option(20260101, "--seed", help="Deterministic RNG seed."),
     n_instruments: int = typer.Option(12, "--n-instruments"),
+    persist_db: Path | None = typer.Option(
+        None,
+        "--persist-db",
+        help="Workspace database to persist this snapshot's dataset_snapshot/"
+        "dataset_asset rows into (requires --workspace-id; the snapshot's "
+        "validation_status starts 'pending' until `fixtures validate --persist-db`).",
+    ),
+    workspace_id: str | None = typer.Option(None, "--workspace-id"),
 ) -> None:
     """Generate the deterministic synthetic bundle (splits/holidays/delayed/missing-open)."""
+    import datetime
+
     bundle = generate_synthetic_bundle(seed=seed, n_instruments=n_instruments)
     paths = write_bundle(bundle, out)
     manifest = build_manifest(
@@ -78,16 +89,46 @@ def fixtures_build(
     typer.echo(f"Wrote {paths['actions']} ({bundle.actions.height} rows)")
     typer.echo(f"manifest_sha256={manifest.manifest_sha256()}")
 
+    if persist_db is not None:
+        if workspace_id is None:
+            typer.echo("error: --persist-db requires --workspace-id", err=True)
+            raise typer.Exit(code=1)
+        conn = connect(persist_db)
+        snapshot_id = persist_dataset_snapshot(
+            conn,
+            workspace_id=workspace_id,
+            manifest=manifest,
+            created_at=datetime.datetime.now(datetime.UTC).isoformat(),
+        )
+        conn.close()
+        typer.echo(f"Persisted dataset_snapshot {snapshot_id} (status: pending)")
+
 
 @fixtures_app.command("validate")
 def fixtures_validate(
     directory: Path = typer.Option(..., "--dir", help="Directory containing bars.parquet."),
+    persist_db: Path | None = typer.Option(
+        None, "--persist-db", help="Workspace database holding the snapshot to update."
+    ),
+    snapshot_id: str | None = typer.Option(
+        None, "--snapshot-id", help="id of the dataset_snapshot row to mark passed/failed."
+    ),
 ) -> None:
     """Check the no-future-data invariant: known_at must never precede its own session."""
     import polars as pl
 
     bars = pl.read_parquet(directory / "bars.parquet")
     violations = bars.filter(pl.col("known_at").dt.date() < pl.col("session"))
+
+    if persist_db is not None:
+        if snapshot_id is None:
+            typer.echo("error: --persist-db requires --snapshot-id", err=True)
+            raise typer.Exit(code=1)
+        conn = connect(persist_db)
+        status = record_validation_result(conn, snapshot_id=snapshot_id, violations=violations)
+        conn.close()
+        typer.echo(f"Recorded validation_status={status} for snapshot {snapshot_id}")
+
     if violations.height:
         typer.echo(f"FAIL: {violations.height} row(s) known before their own session.", err=True)
         raise typer.Exit(code=1)
